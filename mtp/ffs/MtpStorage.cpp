@@ -18,6 +18,7 @@
 
 #include "MtpDebug.h"
 #include "MtpStorage.h"
+#include "MtpUtils.h"
 #include "btree.hpp"
 
 #include <sys/types.h>
@@ -606,6 +607,28 @@ int MtpStorage::getObjectPropertyList(MtpObjectHandle handle, uint32_t format, u
 								p.datatype, p.intvalue);
 				packet.putUInt32(p.handle);
 				packet.putUInt16(p.property);
+				// Node keeps dates as seconds, but MTP defines them as
+				// "YYYYMMDDThhmmss" strings, and GetObjectPropDesc and
+				// GetObjectPropValue already send them that way. libmtp takes
+				// a date from this list as a string pointer without checking
+				// the type code, so sending the number crashes gvfs and
+				// mtp-tools on Linux hosts as soon as they list a folder.
+				if (p.property == MTP_PROPERTY_DATE_MODIFIED ||
+						p.property == MTP_PROPERTY_DATE_ADDED) {
+						char date[20];
+						formatDateTime(p.intvalue, date, sizeof(date));
+						packet.putUInt16(MTP_TYPE_STR);
+						packet.putString(date);
+						continue;
+				}
+				// The stored release date is a placeholder year, not a date.
+				// An empty string means unknown, and it is what
+				// GetObjectPropValue sends for it.
+				if (p.property == MTP_PROPERTY_ORIGINAL_RELEASE_DATE) {
+						packet.putUInt16(MTP_TYPE_STR);
+						packet.putString("");
+						continue;
+				}
 				packet.putUInt16(p.datatype);
 				switch (p.datatype) {
 						case MTP_TYPE_INT8:
