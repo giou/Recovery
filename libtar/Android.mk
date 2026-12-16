@@ -62,11 +62,6 @@ ifeq ($(TW_INCLUDE_CRYPTO_FBE), true)
         libsysutils
 
     LOCAL_CFLAGS += -DUSE_FSCRYPT
-    ifeq ($(TW_USE_FSCRYPT_POLICY), 1)
-        LOCAL_CFLAGS += -DUSE_FSCRYPT_POLICY_V1
-    else
-        LOCAL_CFLAGS += -DUSE_FSCRYPT_POLICY_V2
-    endif
     LOCAL_C_INCLUDES += system/vold
 endif
 
