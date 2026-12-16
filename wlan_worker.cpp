@@ -11,6 +11,8 @@
 
 #include <sys/stat.h>
 
+#include <cutils/properties.h>
+
 #include "data.hpp"
 #include "twcommon.h"
 #include "twinstall/get_args.h"
@@ -197,6 +199,61 @@ void Handle(WlanWorker::Cmd cmd) {
 	}
 }
 
+// After a dynamic-partition install the installer stopped the WLAN stack (its
+// services run from /vendor) and asks for it back once the vendor holders are
+// restarted; twinstall.cpp cannot call in here (libtwrpinstall is also built
+// for the mainline variant), so it sets sys.fox.wlan.restore. Bring the radio
+// up again and re-join the network the session was on, so WLAN and network
+// ADB come back without a reboot.
+bool RestoreRequested() {
+	char value[PROPERTY_VALUE_MAX] = {0};
+	property_get("sys.fox.wlan.restore", value, "");
+	return strcmp(value, "1") == 0;
+}
+
+void RestoreAfterInstall() {
+	property_set("sys.fox.wlan.restore", "0");
+	LOGINFO("WLAN: restoring the WLAN stack after the install\n");
+	SetState("enabling");
+	if (!Wlan::Enable()) {
+		SetState("error");
+		gui_run_on_main([]() { gui_toast("[error]Failed to restore WiFi", 150); });
+		return;
+	}
+	// The cached "connected" survives the stop (InfoLocked keeps it when
+	// wpa_cli fails), so re-read the restarted supplicant's state before
+	// deciding whether to re-join the network.
+	Wlan::Info();
+	SetState(SettledState());
+	std::string ssid = DataManager::GetStrValue("of_wlan_last_ssid");
+	if (ssid.empty())
+		ssid = DataManager::GetStrValue("wlan_connected_name");
+	if (!ssid.empty() && !IsConnectedNow()) {
+		DataManager::SetValue("wlanselectedid", ssid);
+		Wlan::ConnectSaved();
+		SetState(SettledState());
+		Wlan::RefreshWlanPageIfShown();
+	}
+	// Same pre-decrypt fallback as autostart: ConnectSaved() needs Fox_Secrets
+	// on decrypted /data, so without a link join with the in-memory PSK.
+	if (!IsConnectedNow()) {
+		std::string psk = DataManager::GetStrValue("of_wlan_last_psk");
+		if (!ssid.empty() && !psk.empty()) {
+			if (Wlan::ConnectInline(ssid, psk)) {
+				SetState(SettledState());
+				Wlan::RefreshWlanPageIfShown();
+			}
+		}
+	}
+	// Network ADB comes back with the link when it was set to start at boot.
+	if (DataManager::GetIntValue("of_adbd_auto") == 1) {
+		if (!IsConnectedNow())
+			gui_run_on_main([]() { gui_toast("[error]Network ADB needs a WLAN connection", 150); });
+		else if (!Fox_Adbd::StartSecure(5555))
+			gui_run_on_main([]() { gui_toast("[error]Failed to start network ADB", 150); });
+	}
+}
+
 void WorkerLoop() {
 	for (;;) {
 		WlanWorker::Cmd cmd;
@@ -205,8 +262,9 @@ void WorkerLoop() {
 			if (g_queue.empty()) {
 				// While the radio is up, wake periodically to refresh status;
 				// while it is down there is nothing to poll, so sleep until a
-				// command arrives.
-				if (IsEnabledNow())
+				// command arrives. A pending post-install restore also wakes
+				// the loop: the property is set from another module.
+				if (IsEnabledNow() || RestoreRequested())
 					g_cv.wait_for(lk, std::chrono::seconds(kIdleRefreshSeconds));
 				else
 					g_cv.wait(lk);
@@ -218,7 +276,9 @@ void WorkerLoop() {
 				// polling from the UI thread. Non-blocking: yields rather than
 				// stalling for seconds behind a foreground scan/connect.
 				lk.unlock();
-				if (IsEnabledNow())
+				if (RestoreRequested())
+					RestoreAfterInstall();
+				else if (IsEnabledNow())
 					Wlan::RefreshInfoIfIdle();
 				continue;
 			}
