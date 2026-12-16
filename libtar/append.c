@@ -161,12 +161,18 @@ tar_append_file(TAR *t, const char *realname, const char *savename)
 		if (fscrypt_policy_get_struct(realname, t->th_buf.fep)) {
 			uint8_t tar_policy[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX];
 			char policy_hex[FSCRYPT_KEY_IDENTIFIER_SIZE_HEX * 2];
+			/* lookup_ref_key() prefixes the type with the policy version
+			 * (e.g. "2CE0"), so match against the versioned names. */
+			char user_ce[4], user_de[4], system_de[4];
+			sprintf(user_ce, "%u%s", t->th_buf.fep->version, USER_CE_FSCRYPT_POLICY);
+			sprintf(user_de, "%u%s", t->th_buf.fep->version, USER_DE_FSCRYPT_POLICY);
+			sprintf(system_de, "%u%s", t->th_buf.fep->version, SYSTEM_DE_FSCRYPT_POLICY);
 			memset(tar_policy, 0, sizeof(tar_policy));
 			bytes_to_hex(get_policy_descriptor(t->th_buf.fep), get_policy_size(t->th_buf.fep, false), policy_hex);
 			if (lookup_ref_key(t->th_buf.fep,  &tar_policy[0])) {
-				if (strncmp((char *) tar_policy, USER_CE_FSCRYPT_POLICY, sizeof(USER_CE_FSCRYPT_POLICY) - 1) == 0 
-				|| strncmp((char *) tar_policy, USER_DE_FSCRYPT_POLICY, sizeof(USER_DE_FSCRYPT_POLICY) - 1) == 0 
-				|| strncmp((char *) tar_policy, SYSTEM_DE_FSCRYPT_POLICY, sizeof(SYSTEM_DE_FSCRYPT_POLICY)) == 0) {
+				if (strncmp((char *) tar_policy, user_ce, sizeof(user_ce) - 1) == 0
+				|| strncmp((char *) tar_policy, user_de, sizeof(user_de) - 1) == 0
+				|| strncmp((char *) tar_policy, system_de, sizeof(system_de)) == 0) {
 					memcpy(get_policy_descriptor(t->th_buf.fep), tar_policy, get_policy_size(t->th_buf.fep, false));
 					LOG("found fscrypt policy '%s' - '%s' - '%s'\n", realname, get_policy_descriptor(t->th_buf.fep), policy_hex);
 				} else {
