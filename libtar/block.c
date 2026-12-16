@@ -375,12 +375,14 @@ th_read(TAR *t)
 						LOG("did not find newline char in expected location, continuing anyway...\n");
 					memcpy(t->th_buf.fep, start, fscrypt_policy_size((fscrypt_policy*)start));
 #ifdef DEBUG
-					LOG("    th_read(): FSCrypt policy detected: %i %i %i %i %s\n",
-						(int)t->th_buf.fep->version,
-						(int)t->th_buf.fep->contents_encryption_mode,
-						(int)t->th_buf.fep->filenames_encryption_mode,
-						(int)t->th_buf.fep->flags,
-						get_policy_descriptor(t->th_buf.fep));
+					{
+						uint8_t version;
+						char content[50];
+						memcpy(&version, start, sizeof(version));
+						get_policy_content(t->th_buf.fep, content);
+						LOG("version: %u\n", version);
+						LOG("    th_read(): FSCrypt policy detected: %s\n", content);
+					}
 #endif
 				}
 				else {
