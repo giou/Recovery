@@ -327,7 +327,10 @@ static void Fox_Kill_Vendor_Processes() {
 // the OTA flag); a plain zip keeps them alive, because a restarted HAL answers
 // gatekeeper but the synthetic-password unwrap fails until keystore2 rebinds.
 // Returns true when at least one running service was stopped.
-static bool Fox_Stop_Vendor_Holders() {
+// wlan_stopped (out) is set when the WLAN services were among them: the
+// recovery-owned WLAN worker then brings the stack back after the install.
+static bool Fox_Stop_Vendor_Holders(bool &wlan_stopped) {
+	wlan_stopped = false;
 	// wpa_supplicant is a supervised service: killing it lets init respawn it
 	// straight back onto /vendor, so it has to be stopped by name. wlan_bringup
 	// is the oneshot that starts it and may still be inside its wait loop.
@@ -338,7 +341,6 @@ static bool Fox_Stop_Vendor_Holders() {
 	std::vector<const char*> services = {"vendor.qseecomd", "gatekeeper-1-0", "keymaster-4-0", "vendor.qti.vibrator",
 					     "wpa_supplicant", "wlan_bringup"};
 	bool stopped = false;
-	bool wlan_stopped = false;
 	for (const char* svc : services) {
 		std::string prop = std::string("init.svc.") + svc;
 		char value[PROP_VALUE_MAX] = {0};
@@ -358,7 +360,7 @@ static bool Fox_Stop_Vendor_Holders() {
 		return false;
 	}
 	if (wlan_stopped)
-		LOGINFO("Fox: stopped the WLAN stack for the install; the next boot restores it\n");
+		LOGINFO("Fox: stopped the WLAN stack for the install; the WLAN worker restores it afterwards\n");
 	for (int i = 0; i < 50; i++) {
 		bool running = false;
 		for (const char* svc : services) {
@@ -616,6 +618,7 @@ public:
 	FoxVendorHolderRestart& operator=(const FoxVendorHolderRestart&) = delete;
 
 	bool stopped = false;
+	bool wlan_stopped = false;
 
 	~FoxVendorHolderRestart()
 	{
@@ -627,6 +630,17 @@ public:
 		    !PartitionManager.Mount_By_Path("/vendor", false))
 			LOGERR("Fox: /vendor did not remount; the TEE services may not start\n");
 		Fox_Restart_Vendor_Holders();
+		if (wlan_stopped) {
+			// The WLAN stack (wpa_supplicant, wlan_bringup, qrtr-ns,
+			// cnss-daemon) runs from /vendor, so it was stopped for this
+			// install. Bring it back now that the vendor holders are
+			// restarted: the WLAN worker owns Wlan::Enable/ConnectSaved, and
+			// it lives in the recovery module (WLAN builds only) while
+			// libtwrpinstall is also built for the mainline variant, so
+			// signal it with a property instead of calling across modules.
+			property_set("sys.fox.wlan.restore", "1");
+			LOGINFO("Fox: asked the WLAN worker to restore the WLAN stack after the install\n");
+		}
 	}
 };
 
@@ -749,7 +763,7 @@ int TWinstall_zip(const char *path, int *wipe_cache, bool check_for_digest)
 		// The package itself is the signal, not how the install was started:
 		// a mapped OTA carries the same operand list as a manual flash.
 		if (Fox_Zip_Touches_Dynamic_Partitions(Zip))
-			vendor_restart.stopped = Fox_Stop_Vendor_Holders();
+			vendor_restart.stopped = Fox_Stop_Vendor_Holders(vendor_restart.wlan_stopped);
 		bool vendor_unmounted = PartitionManager.UnMount_By_Path("/vendor", false);
 		if (!vendor_unmounted) {
 			// /vendor is a read-only image and is restarted on the next boot;
